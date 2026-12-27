@@ -5,12 +5,16 @@ import { isNonMedicalEngineeringListing } from "@/lib/utils";
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const track = searchParams.get("track");
+  const tier = searchParams.get("tier");
   const year = searchParams.get("year");
   const q = searchParams.get("q")?.toLowerCase().trim() ?? "";
 
   const store = getServerStore();
   let jobs = store.jobs.filter(isNonMedicalEngineeringListing);
 
+  if (tier === "FAANG") {
+    jobs = jobs.filter((j) => j.companyTier === "FAANG");
+  }
   if (track && track !== "ALL") {
     jobs = jobs.filter((j) => j.track === track);
   }

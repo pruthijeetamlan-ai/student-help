@@ -27,6 +27,7 @@ import {
   daysUntil,
   formatDeadlineLabel,
   formatInr,
+  formatVerifiedDate,
 } from "@/lib/utils";
 
 const TRACK_LABELS: Record<"ALL" | JobTrack, string> = {
@@ -59,6 +60,7 @@ export default function JobsPage() {
   } = useApp();
 
   const [view, setView] = useState<"board" | "kanban">("board");
+  const [companyScope, setCompanyScope] = useState<"ALL" | "FAANG">("ALL");
   const [track, setTrack] = useState<"ALL" | JobTrack>("ALL");
   const [year, setYear] = useState<"ALL" | number>("ALL");
   const [onlySaved, setOnlySaved] = useState(false);
@@ -70,6 +72,7 @@ export default function JobsPage() {
 
   const filteredJobs = useMemo(() => {
     return jobs.filter((j) => {
+      if (companyScope === "FAANG" && j.companyTier !== "FAANG") return false;
       if (track !== "ALL" && j.track !== track) return false;
       if (year !== "ALL" && !j.eligibleYears.includes(year)) return false;
       if (onlySaved && !bookmarkedJobIds.includes(j.id)) return false;
@@ -79,12 +82,13 @@ export default function JobsPage() {
           j.company.toLowerCase().includes(q) ||
           j.role.toLowerCase().includes(q) ||
           j.location.toLowerCase().includes(q) ||
+          (j.eligibilityText?.toLowerCase().includes(q) ?? false) ||
           j.requiredSkills.some((s) => s.toLowerCase().includes(q));
         if (!hit) return false;
       }
       return true;
     });
-  }, [jobs, track, year, onlySaved, search, bookmarkedJobIds]);
+  }, [jobs, companyScope, track, year, onlySaved, search, bookmarkedJobIds]);
 
   const topPrRepo = pullRequests[0]?.repoFullName ?? "oppia/oppia";
   const dmText = dmJob
@@ -150,9 +154,37 @@ export default function JobsPage() {
       {/* Policy Badge + Filters */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-            <ShieldCheck className="h-3.5 w-3.5" /> Strict Policy: Medical & Healthcare Excluded
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+              <button
+                type="button"
+                onClick={() => setCompanyScope("ALL")}
+                className={cn(
+                  "rounded-lg px-3 py-1 text-xs font-bold transition",
+                  companyScope === "ALL"
+                    ? "bg-indigo-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
+                )}
+              >
+                All Companies ({jobs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompanyScope("FAANG")}
+                className={cn(
+                  "rounded-lg px-3 py-1 text-xs font-bold transition",
+                  companyScope === "FAANG"
+                    ? "bg-indigo-600 text-white shadow-sm"
+                    : "text-slate-600 dark:text-slate-300"
+                )}
+              >
+                FAANG ({jobs.filter((j) => j.companyTier === "FAANG").length})
+              </button>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5" /> Medical & Healthcare Excluded
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setOnlySaved((v) => !v)}
@@ -173,21 +205,27 @@ export default function JobsPage() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search company, role, skill (TypeScript, pgvector, Docker)…"
+              placeholder="Search STEP, Microsoft Explore, GSoC, FAANG, TypeScript, pgvector…"
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-sm outline-none focus:border-indigo-500"
             />
           </div>
-          <select
-            value={String(year)}
-            onChange={(e) => setYear(e.target.value === "ALL" ? "ALL" : Number(e.target.value))}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
-          >
-            <option value="ALL">All Academic Years</option>
-            <option value="1">1st Year Eligible</option>
-            <option value="2">2nd Year Eligible</option>
-            <option value="3">3rd Year Eligible</option>
-            <option value="4">4th Year Eligible</option>
-          </select>
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {(["ALL", 1, 2, 3, 4] as const).map((y) => (
+              <button
+                key={String(y)}
+                type="button"
+                onClick={() => setYear(y)}
+                className={cn(
+                  "shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition",
+                  year === y
+                    ? "border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900"
+                    : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300"
+                )}
+              >
+                {y === "ALL" ? "All Years" : `Yr ${y}`}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -216,7 +254,8 @@ export default function JobsPage() {
             const readiness = getJobReadiness(job);
             const saved = bookmarkedJobIds.includes(job.id);
             const app = applications[job.id];
-            const urgent = daysUntil(job.deadline) <= 7;
+            const d = daysUntil(job.deadline);
+            const urgent = d !== null && d <= 7;
             const yearEligible = job.eligibleYears.includes(user.academicYear);
 
             return (
@@ -227,6 +266,16 @@ export default function JobsPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      {job.companyTier === "FAANG" && (
+                        <span className="rounded-md bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                          FAANG
+                        </span>
+                      )}
+                      {job.programType === "GSOC" && (
+                        <span className="rounded-md bg-sky-100 dark:bg-sky-950/70 px-2 py-0.5 text-[10px] font-bold text-sky-800 dark:text-sky-300">
+                          GSoC
+                        </span>
+                      )}
                       <span className="rounded-md bg-indigo-50 dark:bg-indigo-950/70 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
                         {TRACK_LABELS[job.track]}
                       </span>
@@ -238,7 +287,7 @@ export default function JobsPage() {
                             : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
                         )}
                       >
-                        <Clock className="h-3 w-3" /> {formatDeadlineLabel(job.deadline)}
+                        <Clock className="h-3 w-3" /> {formatDeadlineLabel(job.deadline, "Verify on official portal")}
                       </span>
                       {yearEligible && (
                         <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
@@ -248,7 +297,7 @@ export default function JobsPage() {
                     </div>
                     <h3 className="text-base font-bold">{job.role}</h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {job.company} • {job.location} • {formatInr(job.stipendMonthlyInr)}/mo
+                      {job.company} • {job.location} • {job.stipendMonthlyInr ? `${formatInr(job.stipendMonthlyInr)}/mo` : "See official portal"}
                     </p>
                   </div>
                   <button
@@ -269,6 +318,27 @@ export default function JobsPage() {
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {job.description}
                 </p>
+
+                {/* Verified Eligibility, Deadline Note & Last-Verified Metadata */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-2.5 text-[11px]">
+                  <div>
+                    <span className="font-semibold text-slate-500">Eligibility:</span>{" "}
+                    <span className="text-slate-800 dark:text-slate-200">
+                      {job.eligibilityText ?? `Year ${job.eligibleYears.join(", ")}`}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-500">Last Verified:</span>{" "}
+                    <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                      {formatVerifiedDate(job.lastVerifiedAt)} ({job.verifiedSource})
+                    </span>
+                  </div>
+                  {job.deadlineNote && (
+                    <div className="sm:col-span-2 text-slate-600 dark:text-slate-400">
+                      <span className="font-semibold text-slate-500">Deadline note:</span> {job.deadlineNote}
+                    </div>
+                  )}
+                </div>
 
                 {/* Automated Eligibility Match Bar */}
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 p-3 space-y-2">

@@ -7,7 +7,7 @@ const ResearchSchema = z.object({
   sourceType: z.enum(["PDF_UPLOAD", "TITLE_RESEARCH"]),
   title: z.string().min(2).max(160),
   author: z.string().max(120).optional(),
-  totalPages: z.number().int().min(10).max(2500).optional(),
+  totalPages: z.number().int().min(1).max(10000).optional(),
   languageMode: z.enum(["ENGLISH", "HINGLISH"]).default("HINGLISH"),
   extractedPdfTextPreview: z.string().max(5000).optional(),
 });

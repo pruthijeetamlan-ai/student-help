@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   ArrowRight,
-  Bot,
+  BookOpen,
   CheckCircle2,
   Clock,
   FileJson,
@@ -21,14 +21,24 @@ import {
   Square,
   Upload,
   Volume2,
+  XCircle,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { InterviewerAvatar } from "@/components/InterviewerAvatar";
+import {
+  buildDomainSession,
+  type DomainQuestion,
+  INTERVIEW_DOMAINS,
+  type InterviewDomain,
+} from "@/lib/domain-questions";
 import { buildGroundedQuestion } from "@/lib/jd-grounding";
 import { getOfflineDb } from "@/lib/offline/db";
 import { enqueueSyncMutation } from "@/lib/offline/sync-manager";
 import type {
+  CandidateLevel,
   DifficultyTier,
   InterviewTurn,
+  InterviewVerdict,
   MockInterviewRecord,
   ParsedJDSchema,
   RubricEvaluationItem,
@@ -38,16 +48,25 @@ import { type InterviewerState, VoicePipelineController } from "@/lib/voice/pipe
 
 function MockInterviewInner() {
   const searchParams = useSearchParams();
-  const { jobs } = useApp();
+  const { jobs, user } = useApp();
 
-  const [sourceMode, setSourceMode] = useState<"job" | "paste">("job");
+  const hasJobParam = Boolean(searchParams.get("jobId"));
+  const [sourceMode, setSourceMode] = useState<"domain" | "job" | "paste">(
+    hasJobParam ? "job" : "domain"
+  );
+  const [selectedDomain, setSelectedDomain] = useState<InterviewDomain>("AI / ML");
   const [selectedJobId, setSelectedJobId] = useState(
     searchParams.get("jobId") ?? jobs[0]?.id ?? "job_razorpay_sde"
   );
   const [pastedJd, setPastedJd] = useState("");
   const [difficulty, setDifficulty] = useState<DifficultyTier>("MEDIUM");
   const [parsedJd, setParsedJd] = useState<ParsedJDSchema | null>(null);
+  const [domainQuestions, setDomainQuestions] = useState<DomainQuestion[]>([]);
   const [showJson, setShowJson] = useState(false);
+
+  // Voice selection for natural interviewer tone
+  const [voices, setVoices] = useState<Array<{ name: string; lang: string }>>([]);
+  const [selectedVoice, setSelectedVoice] = useState<string>("");
 
   // Live session state
   const [phase, setPhase] = useState<"setup" | "live" | "scorecard">("setup");
@@ -55,7 +74,10 @@ function MockInterviewInner() {
   const [qIndex, setQIndex] = useState(0);
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
   const [currentHint, setCurrentHint] = useState("");
+  const [currentExplanation, setCurrentExplanation] = useState("");
+  const [detectedLevel, setDetectedLevel] = useState<CandidateLevel>("Beginner");
   const [showHint, setShowHint] = useState(false);
+  const [showExplanation, setShowExplanation] = useState(false);
   const [hintUsedForCurrent, setHintUsedForCurrent] = useState(false);
   const [liveCaption, setLiveCaption] = useState("");
   const [typedAnswer, setTypedAnswer] = useState("");
@@ -63,13 +85,32 @@ function MockInterviewInner() {
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Scorecard & offline archive
+  // Scorecard & offline archive (scoped per user)
   const [scorecard, setScorecard] = useState<MockInterviewRecord | null>(null);
   const [pastSessions, setPastSessions] = useState<MockInterviewRecord[]>([]);
 
   const pipelineRef = useRef<VoicePipelineController | null>(null);
   const startMsRef = useRef<number>(0);
 
+  // Load natural voices list once browser voices populate
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const syncVoices = () => {
+      const list = VoicePipelineController.getNaturalVoices().map((v) => ({
+        name: v.name,
+        lang: v.lang,
+      }));
+      setVoices(list);
+      if (list.length > 0) {
+        setSelectedVoice((prev) => prev || list[0].name);
+      }
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", syncVoices);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", syncVoices);
+  }, []);
+
+  // Load per-user saved transcripts from IndexedDB
   useEffect(() => {
     const db = getOfflineDb();
     if (!db) return;
@@ -77,8 +118,11 @@ function MockInterviewInner() {
       .orderBy("createdAt")
       .reverse()
       .toArray()
-      .then((rows) => setPastSessions(rows));
-  }, []);
+      .then((rows) => {
+        const filtered = rows.filter((r) => !r.userId || r.userId === user.id);
+        setPastSessions(filtered);
+      });
+  }, [user.id]);
 
   // Session timer
   useEffect(() => {
@@ -109,6 +153,10 @@ function MockInterviewInner() {
       });
     }
     return pipelineRef.current;
+  };
+
+  const speakNatural = (text: string) => {
+    ensurePipeline().speak(text, "en-IN", undefined, selectedVoice || undefined);
   };
 
   const handleParseJd = async () => {
@@ -144,50 +192,113 @@ function MockInterviewInner() {
   };
 
   const startInterview = async () => {
-    let activeJd = parsedJd;
-    if (!activeJd) {
-      setLoading(true);
-      const res = await fetch("/api/mock-interview/parse-jd", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          sourceMode === "job" ? { jobId: selectedJobId } : { rawText: pastedJd }
-        ),
-      });
-      const data = (await res.json()) as { parsedJd?: ParsedJDSchema; error?: string };
-      setLoading(false);
-      if (!data.parsedJd) {
-        setVoiceNotice(data.error ?? "Parse a JD first.");
-        return;
-      }
-      activeJd = data.parsedJd;
+    setVoiceNotice(null);
+    let activeJd: ParsedJDSchema | null = null;
+    let activeDomainQs: DomainQuestion[] = [];
+
+    if (sourceMode === "domain") {
+      // Fresh shuffled questions every session!
+      const session = buildDomainSession(selectedDomain, 4);
+      activeJd = session.schema;
+      activeDomainQs = session.questions;
       setParsedJd(activeJd);
+      setDomainQuestions(activeDomainQs);
+    } else {
+      activeJd = parsedJd;
+      if (!activeJd) {
+        setLoading(true);
+        try {
+          const res = await fetch("/api/mock-interview/parse-jd", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              sourceMode === "job" ? { jobId: selectedJobId } : { rawText: pastedJd }
+            ),
+          });
+          const data = (await res.json()) as { parsedJd?: ParsedJDSchema; error?: string };
+          if (!data.parsedJd) {
+            setVoiceNotice(data.error ?? "Parse a JD first, or switch to Domain Practice.");
+            return;
+          }
+          activeJd = data.parsedJd;
+          setParsedJd(activeJd);
+        } finally {
+          setLoading(false);
+        }
+      }
+      setDomainQuestions([]);
     }
 
-    startMsRef.current = Date.now();
+    startMsRef.current = nowMs();
     setElapsedSec(0);
     setQIndex(0);
     setShowHint(false);
+    setShowExplanation(false);
     setHintUsedForCurrent(false);
+    setDetectedLevel(difficulty === "SIMPLE" ? "Beginner" : "Intermediate");
     setTypedAnswer("");
     setLiveCaption("");
 
-    const firstReq = activeJd.requirements[0];
-    const q = buildGroundedQuestion(firstReq, activeJd, difficulty, 0);
+    let openingText = "";
+    let hintText = "";
+    let expText = "";
+    let reqId = "REQ-1";
+
+    if (activeDomainQs.length > 0) {
+      const dq = activeDomainQs[0];
+      openingText = `Hi! I'm Ananya. Let's run a relaxed ${selectedDomain} mock interview — I'll adapt hints as we go. First question: ${dq.prompt}`;
+      hintText = dq.hint;
+      expText = dq.beginnerExplanation;
+      reqId = activeJd.requirements[0].id;
+    } else {
+      const firstReq = activeJd.requirements[0];
+      const q = buildGroundedQuestion(firstReq, activeJd, difficulty, 0);
+      openingText = q.text;
+      hintText = q.hint;
+      expText = `Focus on ${firstReq.label}: explain what problem it solves, give one real example from your code, and mention how you tested it.`;
+      reqId = q.requirementId;
+    }
+
     const aiTurn: InterviewTurn = {
-      id: `ai_0`,
+      id: makeEventId("ai"),
       speaker: "AI",
-      text: q.text,
-      requirementId: q.requirementId,
+      text: openingText,
+      requirementId: reqId,
+      explanation: expText,
       timestampMs: 0,
     };
 
     setTurns([aiTurn]);
-    setCurrentHint(q.hint);
+    setCurrentHint(hintText);
+    setCurrentExplanation(expText);
     setPhase("live");
+    speakNatural(openingText);
+  };
 
-    const pipe = ensurePipeline();
-    pipe.speak(q.text);
+  const detectQuickLevel = (text: string): CandidateLevel => {
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    const lower = text.toLowerCase();
+    const deepTerms = [
+      "latency",
+      "p99",
+      "index",
+      "trade-off",
+      "tradeoff",
+      "idempotent",
+      "hnsw",
+      "leakage",
+      "retry",
+      "queue",
+      "cache",
+      "security",
+      "scale",
+      "benchmark",
+      "explain analyze",
+    ];
+    const hits = deepTerms.filter((t) => lower.includes(t)).length;
+    if (words >= 38 && hits >= 2) return "Advanced";
+    if (words >= 18 || hits >= 1) return "Intermediate";
+    return "Beginner";
   };
 
   const submitAnswer = async () => {
@@ -196,11 +307,15 @@ function MockInterviewInner() {
     pipe.stopListening();
     pipe.stopSpeaking();
 
+    const answerText = typedAnswer.trim();
+    const nextLevel = detectQuickLevel(answerText);
+    setDetectedLevel(nextLevel);
+
     const currentReq = parsedJd.requirements[qIndex % parsedJd.requirements.length];
     const userTurn: InterviewTurn = {
       id: makeEventId("cand"),
       speaker: "CANDIDATE",
-      text: typedAnswer.trim(),
+      text: answerText,
       requirementId: currentReq.id,
       hintUsed: hintUsedForCurrent,
       timestampMs: nowMs() - startMsRef.current,
@@ -211,9 +326,14 @@ function MockInterviewInner() {
     setTypedAnswer("");
     setLiveCaption("");
     setShowHint(false);
+    setShowExplanation(false);
     setHintUsedForCurrent(false);
 
-    const maxQuestions = Math.min(4, parsedJd.requirements.length);
+    const maxQuestions =
+      domainQuestions.length > 0
+        ? domainQuestions.length
+        : Math.min(4, parsedJd.requirements.length);
+
     if (qIndex + 1 >= maxQuestions) {
       await finishInterview(nextTurns);
       return;
@@ -222,20 +342,48 @@ function MockInterviewInner() {
     setAvatarState("thinking");
     const nextIdx = qIndex + 1;
     setQIndex(nextIdx);
-    const nextReq = parsedJd.requirements[nextIdx];
-    const nextQ = buildGroundedQuestion(nextReq, parsedJd, difficulty, nextIdx);
+
+    const leadIn =
+      nextLevel === "Beginner"
+        ? "Good start — I'll keep a beginner tip ready if you want one. Next: "
+        : nextLevel === "Advanced"
+          ? "Solid depth there! Let's go deeper: "
+          : "Nice explanation. Moving on: ";
+
+    let nextPrompt = "";
+    let nextHint = "";
+    let nextExp = "";
+    let nextReqId = parsedJd.requirements[nextIdx].id;
+
+    if (domainQuestions.length > 0) {
+      const dq = domainQuestions[nextIdx];
+      nextPrompt = `${leadIn}${dq.prompt}`;
+      nextHint = dq.hint;
+      nextExp = dq.beginnerExplanation;
+    } else {
+      const nextReq = parsedJd.requirements[nextIdx];
+      const nextQ = buildGroundedQuestion(nextReq, parsedJd, difficulty, nextIdx);
+      nextPrompt = `${leadIn}${nextQ.text}`;
+      nextHint = nextQ.hint;
+      nextExp = `Explain ${nextReq.label} with a real project example, key trade-offs, and how you checked correctness.`;
+      nextReqId = nextQ.requirementId;
+    }
 
     setTimeout(() => {
       const aiTurn: InterviewTurn = {
-        id: `ai_${nextIdx}_${Date.now()}`,
+        id: makeEventId("ai"),
         speaker: "AI",
-        text: nextQ.text,
-        requirementId: nextQ.requirementId,
-        timestampMs: Date.now() - startMsRef.current,
+        text: nextPrompt,
+        requirementId: nextReqId,
+        explanation: nextExp,
+        timestampMs: nowMs() - startMsRef.current,
       };
       setTurns((prev) => [...prev, aiTurn]);
-      setCurrentHint(nextQ.hint);
-      pipe.speak(nextQ.text);
+      setCurrentHint(nextHint);
+      setCurrentExplanation(nextExp);
+      // Automatically show friendly explanation toggle hint when Beginner is detected
+      if (nextLevel === "Beginner") setShowExplanation(true);
+      speakNatural(nextPrompt);
     }, 650);
   };
 
@@ -255,15 +403,26 @@ function MockInterviewInner() {
       });
       const evalData = (await res.json()) as {
         overallScore: number;
+        detectedLevel?: CandidateLevel;
+        verdict?: InterviewVerdict;
+        verdictReasons?: string[];
+        whatToLearnNext?: string[];
         rubric: RubricEvaluationItem[];
         roadmapGapIds: string[];
         summary: string;
       };
 
       const record: MockInterviewRecord = {
-        id: `mock_${Date.now()}`,
+        id: makeEventId("mock"),
+        userId: user.id,
+        mode: sourceMode === "domain" ? "DOMAIN" : "JD",
+        domain: sourceMode === "domain" ? selectedDomain : undefined,
         jobId: sourceMode === "job" ? selectedJobId : undefined,
         difficulty,
+        detectedLevel: evalData.detectedLevel ?? detectedLevel,
+        verdict: evalData.verdict ?? (evalData.overallScore >= 70 ? "SELECTED" : "REJECTED"),
+        verdictReasons: evalData.verdictReasons ?? [],
+        whatToLearnNext: evalData.whatToLearnNext ?? [],
         parsedJd,
         durationSeconds: elapsedSec,
         turns: finalTurns,
@@ -278,12 +437,13 @@ function MockInterviewInner() {
       setPastSessions((prev) => [record, ...prev]);
       setPhase("scorecard");
 
-      // Persist offline in Dexie.js + queue background sync
       const db = getOfflineDb();
       if (db) await db.interviewTranscripts.put(record);
       await enqueueSyncMutation("INTERVIEW_SAVE", {
         id: record.id,
+        userId: user.id,
         overallScore: record.overallScore,
+        verdict: record.verdict,
         roadmapGapIds: record.roadmapGapIds,
       });
     } catch {
@@ -319,11 +479,11 @@ function MockInterviewInner() {
             AI Mock Interview Studio
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Anti-hallucination JD-grounded voice interview: every question & rubric item maps strictly to an extracted <code className="font-mono">[REQ-X]</code> requirement.
+            Practice by domain (no JD required) or attach a job description. Realistic voice interviewer adapts hints, detects your level, and ends with a Selected/Rejected verdict.
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-          <ShieldCheck className="h-3.5 w-3.5" /> Strict JSON Schema Grounding
+          <ShieldCheck className="h-3.5 w-3.5" /> JD Optional • Fresh Questions
         </span>
       </div>
 
@@ -338,6 +498,18 @@ function MockInterviewInner() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5">
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSourceMode("domain")}
+                className={cn(
+                  "rounded-xl px-4 py-2 text-xs font-bold transition",
+                  sourceMode === "domain"
+                    ? "bg-violet-600 text-white"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                )}
+              >
+                Domain Only (No JD)
+              </button>
               <button
                 type="button"
                 onClick={() => setSourceMode("job")}
@@ -364,7 +536,31 @@ function MockInterviewInner() {
               </button>
             </div>
 
-            {sourceMode === "job" ? (
+            {sourceMode === "domain" ? (
+              <div className="space-y-2.5">
+                <label className="text-xs font-semibold">Pick a Domain to Practice</label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {INTERVIEW_DOMAINS.map((dom) => (
+                    <button
+                      key={dom}
+                      type="button"
+                      onClick={() => setSelectedDomain(dom)}
+                      className={cn(
+                        "rounded-xl border px-3 py-2.5 text-xs font-bold text-left transition",
+                        selectedDomain === dom
+                          ? "border-violet-600 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300"
+                          : "border-slate-200 dark:border-slate-800 hover:border-violet-400"
+                      )}
+                    >
+                      {dom}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Questions are reshuffled every time you start — beginner explanations and hints adapt automatically as your level is detected.
+                </p>
+              </div>
+            ) : sourceMode === "job" ? (
               <div className="space-y-2">
                 <label className="text-xs font-semibold">Select Verified Internship Listing</label>
                 <select
@@ -404,62 +600,83 @@ function MockInterviewInner() {
               </div>
             )}
 
-            {/* Difficulty Toggle */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold">Difficulty Tier (Controls Depth & Hinting)</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ["SIMPLE", "Simple", "Foundational + hints open"],
-                    ["MEDIUM", "Medium", "Trade-offs & debugging"],
-                    ["HIGH", "High", "10x scale & internals"],
-                  ] as const
-                ).map(([tier, label, sub]) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    onClick={() => setDifficulty(tier)}
-                    className={cn(
-                      "rounded-xl border p-3 text-left transition",
-                      difficulty === tier
-                        ? "border-violet-600 bg-violet-50 dark:bg-violet-950/50"
-                        : "border-slate-200 dark:border-slate-800 hover:border-violet-400"
-                    )}
-                  >
-                    <p className="text-xs font-bold">{label}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">{sub}</p>
-                  </button>
-                ))}
+            {/* Difficulty & Voice Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-semibold">Difficulty Bar</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ["SIMPLE", "Simple"],
+                      ["MEDIUM", "Medium"],
+                      ["HIGH", "High"],
+                    ] as const
+                  ).map(([tier, label]) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => setDifficulty(tier)}
+                      className={cn(
+                        "rounded-xl border py-2 text-xs font-bold transition",
+                        difficulty === tier
+                          ? "border-violet-600 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300"
+                          : "border-slate-200 dark:border-slate-800 hover:border-violet-400"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-semibold">Interviewer Voice</label>
+                <select
+                  value={selectedVoice}
+                  onChange={(e) => setSelectedVoice(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs outline-none focus:border-indigo-500"
+                >
+                  {voices.length === 0 ? (
+                    <option value="">Default Browser Voice</option>
+                  ) : (
+                    voices.slice(0, 12).map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
             </div>
 
             <div className="flex flex-wrap gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleParseJd()}
-                disabled={loading}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold hover:border-indigo-400"
-              >
-                <FileJson className="h-4 w-4 text-indigo-500" />
-                {loading ? "Parsing…" : "Preview Grounded JD Schema"}
-              </button>
+              {sourceMode !== "domain" && (
+                <button
+                  type="button"
+                  onClick={() => void handleParseJd()}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold hover:border-indigo-400"
+                >
+                  <FileJson className="h-4 w-4 text-indigo-500" />
+                  {loading ? "Parsing…" : "Preview JD Schema"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void startInterview()}
                 disabled={loading}
                 className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 shadow-sm"
               >
-                <Mic className="h-4 w-4" /> Start Voice Mock Interview
+                <Mic className="h-4 w-4" /> Join Voice Interview
               </button>
             </div>
 
-            {/* Grounded JD Preview */}
-            {parsedJd && (
+            {sourceMode !== "domain" && parsedJd && (
               <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                      Grounded Schema Locked ({parsedJd.groundingHash})
+                      JD Schema Locked ({parsedJd.groundingHash})
                     </p>
                     <p className="text-[11px] text-slate-600 dark:text-slate-400">
                       {parsedJd.company} — {parsedJd.role}
@@ -470,7 +687,7 @@ function MockInterviewInner() {
                     onClick={() => setShowJson((v) => !v)}
                     className="text-[11px] font-semibold text-indigo-600 hover:underline"
                   >
-                    {showJson ? "Hide JSON" : "View Strict JSON"}
+                    {showJson ? "Hide JSON" : "View JSON"}
                   </button>
                 </div>
 
@@ -494,18 +711,18 @@ function MockInterviewInner() {
             )}
           </div>
 
-          {/* Offline Transcript Archive */}
+          {/* Saved Transcript Archive */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-sm h-fit">
             <h3 className="text-sm font-bold flex items-center gap-2">
-              <History className="h-4 w-4 text-slate-500" /> Saved Transcripts (Offline)
+              <History className="h-4 w-4 text-slate-500" /> Past Transcripts ({pastSessions.length})
             </h3>
             {pastSessions.length === 0 ? (
               <p className="text-xs text-slate-500">
-                Completed interviews are saved automatically to IndexedDB so you can review scorecards offline anytime.
+                Completed interviews are saved per account in IndexedDB so you can review verdicts offline.
               </p>
             ) : (
               <div className="space-y-2.5">
-                {pastSessions.slice(0, 5).map((s) => (
+                {pastSessions.slice(0, 6).map((s) => (
                   <button
                     key={s.id}
                     type="button"
@@ -516,12 +733,21 @@ function MockInterviewInner() {
                     className="w-full text-left rounded-xl border border-slate-200 dark:border-slate-800 p-3 hover:border-violet-400 transition"
                   >
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span className="truncate">{s.parsedJd.company}</span>
-                      <span className="text-violet-600">{s.overallScore}%</span>
+                      <span className="truncate">{s.domain ?? s.parsedJd.company}</span>
+                      <span
+                        className={cn(
+                          "rounded-md px-1.5 py-0.5 text-[9px] font-bold",
+                          s.verdict === "SELECTED"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                            : "bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300"
+                        )}
+                      >
+                        {s.verdict ?? `${s.overallScore}%`}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-500 truncate">{s.parsedJd.role}</p>
                     <p className="text-[10px] text-slate-400 mt-0.5">
-                      {s.difficulty} • {fmtTime(s.durationSeconds)}
+                      {s.detectedLevel ?? s.difficulty} • {s.overallScore}% • {fmtTime(s.durationSeconds)}
                     </p>
                   </button>
                 ))}
@@ -534,15 +760,15 @@ function MockInterviewInner() {
       {/* LIVE VOICE MEETING PHASE */}
       {phase === "live" && parsedJd && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-white p-6 space-y-6 shadow-xl">
+          <div className="lg:col-span-2 rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-white p-6 space-y-5 shadow-xl">
             {/* Top meeting bar */}
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
                 <span className="rounded-full bg-violet-500/20 border border-violet-400/40 px-2.5 py-0.5 font-semibold text-violet-200">
-                  {difficulty}
+                  Level: {detectedLevel}
                 </span>
                 <span className="text-slate-300 truncate">
-                  {parsedJd.company} • {parsedJd.role}
+                  {sourceMode === "domain" ? selectedDomain : `${parsedJd.company} • ${parsedJd.role}`}
                 </span>
               </div>
               <div className="flex items-center gap-3 shrink-0">
@@ -554,93 +780,61 @@ function MockInterviewInner() {
                   onClick={() => void finishInterview(turns)}
                   className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1 font-semibold"
                 >
-                  <Square className="h-3 w-3 fill-current" /> End & Score
+                  <Square className="h-3 w-3 fill-current" /> End & Verdict
                 </button>
               </div>
             </div>
 
-            {/* Animated AI Interviewer Avatar + Waveform */}
-            <div className="flex flex-col items-center justify-center py-6 space-y-4">
-              <div className="relative flex items-center justify-center">
-                {avatarState !== "idle" && (
-                  <div
+            {/* Realistic Interviewer Avatar + Live Waveform */}
+            <div className="py-3 flex flex-col items-center space-y-3">
+              <InterviewerAvatar state={avatarState} />
+              <div className="flex items-center justify-center gap-1 h-5">
+                {[0.1, 0.25, 0.05, 0.35, 0.15, 0.3, 0.08, 0.22, 0.18].map((delay, i) => (
+                  <span
+                    key={i}
                     className={cn(
-                      "absolute h-32 w-32 rounded-full animate-pulse-ring",
-                      avatarState === "listening" && "bg-emerald-500/40",
-                      avatarState === "speaking" && "bg-violet-500/40",
-                      avatarState === "thinking" && "bg-amber-500/40"
+                      "w-1.5 rounded-full transition-all",
+                      avatarState === "listening"
+                        ? "h-5 bg-emerald-400 animate-wave-bar"
+                        : avatarState === "speaking"
+                          ? "h-5 bg-violet-400 animate-wave-bar"
+                          : "h-1 bg-slate-700"
                     )}
+                    style={{ animationDelay: `${delay}s` }}
                   />
-                )}
-                <div
-                  className={cn(
-                    "relative h-24 w-24 rounded-full flex items-center justify-center border-2 shadow-2xl transition-colors",
-                    avatarState === "listening" && "border-emerald-400 bg-emerald-950",
-                    avatarState === "speaking" && "border-violet-400 bg-violet-950",
-                    avatarState === "thinking" && "border-amber-400 bg-amber-950",
-                    avatarState === "idle" && "border-slate-700 bg-slate-900"
-                  )}
-                >
-                  <Bot className="h-11 w-11 text-white" />
-                </div>
-              </div>
-
-              <div className="text-center space-y-1">
-                <p className="text-xs font-bold uppercase tracking-widest text-slate-300">
-                  {avatarState === "listening"
-                    ? "Listening to you…"
-                    : avatarState === "speaking"
-                      ? "AI Interviewer Speaking"
-                      : avatarState === "thinking"
-                        ? "Evaluating against JD rubric…"
-                        : "Ready for your answer"}
-                </p>
-                {/* Live Waveform */}
-                <div className="flex items-center justify-center gap-1 h-7">
-                  {[0.1, 0.25, 0.05, 0.35, 0.15, 0.3, 0.08, 0.22, 0.18].map((delay, i) => (
-                    <span
-                      key={i}
-                      className={cn(
-                        "w-1.5 rounded-full transition-all",
-                        avatarState === "listening"
-                          ? "h-6 bg-emerald-400 animate-wave-bar"
-                          : avatarState === "speaking"
-                            ? "h-6 bg-violet-400 animate-wave-bar"
-                            : "h-1.5 bg-slate-700"
-                      )}
-                      style={{ animationDelay: `${delay}s` }}
-                    />
-                  ))}
-                </div>
+                ))}
               </div>
             </div>
 
-            {/* Live AI Caption */}
+            {/* Live Caption */}
             {latestAiTurn && (
               <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="inline-flex items-center gap-1 font-mono font-bold text-indigo-300">
-                    <Sparkles className="h-3 w-3" /> Grounded to [{latestAiTurn.requirementId}]
+                    <Sparkles className="h-3 w-3" /> Q{qIndex + 1} /{" "}
+                    {domainQuestions.length > 0
+                      ? domainQuestions.length
+                      : Math.min(4, parsedJd.requirements.length)}
                   </span>
                   <button
                     type="button"
-                    onClick={() => ensurePipeline().speak(latestAiTurn.text)}
-                    className="inline-flex items-center gap-1 text-slate-400 hover:text-white"
+                    onClick={() => speakNatural(latestAiTurn.text)}
+                    className="inline-flex items-center gap-1 text-slate-300 hover:text-white"
                   >
-                    <Volume2 className="h-3.5 w-3.5" /> Replay Audio
+                    <Volume2 className="h-3.5 w-3.5" /> Replay Voice
                   </button>
                 </div>
                 <p className="text-sm leading-relaxed text-slate-100">{latestAiTurn.text}</p>
                 {liveCaption && (
                   <p className="text-xs text-emerald-300 italic pt-1">
-                    Live Caption: “{liveCaption}”
+                    You: “{liveCaption}”
                   </p>
                 )}
               </div>
             )}
 
             {/* Controls */}
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={toggleMic}
@@ -659,9 +853,8 @@ function MockInterviewInner() {
                 type="button"
                 onClick={handleBargeIn}
                 className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 px-4 py-2.5 text-xs font-bold hover:bg-amber-500/30"
-                title="Interrupt AI immediately and start speaking"
               >
-                <Hand className="h-4 w-4" /> Barge-In
+                <Hand className="h-4 w-4" /> Interrupt
               </button>
 
               <button
@@ -674,15 +867,28 @@ function MockInterviewInner() {
               >
                 <Lightbulb className="h-4 w-4 text-amber-400" /> Hint
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowExplanation((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 border border-slate-700 px-4 py-2.5 text-xs font-semibold hover:border-emerald-400"
+              >
+                <BookOpen className="h-4 w-4 text-emerald-400" /> Explain Concept
+              </button>
             </div>
 
             {showHint && currentHint && (
               <div className="rounded-xl bg-amber-950/50 border border-amber-700/60 px-3.5 py-2.5 text-xs text-amber-200">
-                <strong>Hint (-8 rubric penalty):</strong> {currentHint}
+                <strong>Hint:</strong> {currentHint}
               </div>
             )}
 
-            {/* Typed fallback / review input */}
+            {showExplanation && currentExplanation && (
+              <div className="rounded-xl bg-emerald-950/50 border border-emerald-700/60 px-3.5 py-2.5 text-xs text-emerald-200">
+                <strong>Beginner Explanation:</strong> {currentExplanation}
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -694,7 +900,7 @@ function MockInterviewInner() {
                 value={typedAnswer}
                 onChange={(e) => setTypedAnswer(e.target.value)}
                 rows={2}
-                placeholder="Speak via mic OR type your technical response here…"
+                placeholder="Speak using mic OR type your answer here…"
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none focus:border-violet-500"
               />
               <button
@@ -708,9 +914,9 @@ function MockInterviewInner() {
             </form>
           </div>
 
-          {/* Grounding Sidebar */}
+          {/* Checklist Sidebar */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 h-fit shadow-sm">
-            <h3 className="text-sm font-bold">Extracted JD Checklist</h3>
+            <h3 className="text-sm font-bold">Interview Topics</h3>
             <div className="space-y-2">
               {parsedJd.requirements.slice(0, 4).map((req, idx) => (
                 <div
@@ -736,38 +942,100 @@ function MockInterviewInner() {
         </div>
       )}
 
-      {/* SCORECARD PHASE */}
+      {/* SCORECARD & VERDICT PHASE */}
       {phase === "scorecard" && scorecard && (
         <div className="space-y-5">
-          <div className="rounded-3xl border border-violet-200 dark:border-violet-900 bg-gradient-to-br from-white via-violet-50/40 to-emerald-50/40 dark:from-slate-900 dark:via-violet-950/30 dark:to-emerald-950/20 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-xs font-bold uppercase tracking-wider text-violet-600">
-                JD-Grounded Rubric Scorecard • Saved Offline
-              </p>
-              <h2 className="text-xl font-bold">
-                {scorecard.parsedJd.company} — {scorecard.parsedJd.role}
-              </h2>
+          <div
+            className={cn(
+              "rounded-3xl border p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4",
+              scorecard.verdict === "SELECTED"
+                ? "border-emerald-300 dark:border-emerald-800 bg-gradient-to-br from-emerald-50 via-white to-indigo-50/40 dark:from-emerald-950/40 dark:via-slate-900 dark:to-indigo-950/20"
+                : "border-rose-300 dark:border-rose-900 bg-gradient-to-br from-rose-50 via-white to-amber-50/40 dark:from-rose-950/30 dark:via-slate-900 dark:to-amber-950/20"
+            )}
+          >
+            <div className="space-y-2">
+              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold tracking-wide shadow-sm bg-white dark:bg-slate-950 border">
+                {scorecard.verdict === "SELECTED" ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    <span className="text-emerald-700 dark:text-emerald-300">SELECTED</span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="h-4 w-4 text-rose-600" />
+                    <span className="text-rose-700 dark:text-rose-300">REJECTED</span>
+                  </>
+                )}
+                <span className="text-slate-400">•</span>
+                <span className="text-slate-600 dark:text-slate-300">
+                  Detected: {scorecard.detectedLevel ?? "Intermediate"}
+                </span>
+              </div>
+              <h2 className="text-xl font-bold">{scorecard.parsedJd.role}</h2>
               <p className="text-xs text-slate-600 dark:text-slate-300 max-w-xl">
                 {scorecard.summary}
               </p>
             </div>
             <div className="flex items-center gap-4 shrink-0">
               <div className="text-center">
-                <p className="text-4xl font-bold text-violet-600 dark:text-violet-400">
+                <p
+                  className={cn(
+                    "text-4xl font-bold",
+                    scorecard.verdict === "SELECTED" ? "text-emerald-600" : "text-rose-600"
+                  )}
+                >
                   {scorecard.overallScore}%
                 </p>
-                <p className="text-[11px] text-slate-500">{scorecard.difficulty} • {fmtTime(scorecard.durationSeconds)}</p>
+                <p className="text-[11px] text-slate-500">
+                  {scorecard.difficulty} • {fmtTime(scorecard.durationSeconds)}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setPhase("setup")}
+                onClick={() => {
+                  setPhase("setup");
+                  setScorecard(null);
+                }}
                 className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
               >
-                New Mock
+                Retake Fresh
               </button>
             </div>
           </div>
 
+          {/* Reasons & What to Learn Next */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2.5 shadow-sm">
+              <h3 className="text-sm font-bold">Why this verdict?</h3>
+              <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                {(scorecard.verdictReasons ?? [scorecard.summary]).map((reason, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-indigo-500 shrink-0" />
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2.5 shadow-sm">
+              <h3 className="text-sm font-bold">What to learn next</h3>
+              <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                {(scorecard.whatToLearnNext ?? []).map((step, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <ArrowRight className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ul>
+              <Link
+                href="/roadmaps"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline pt-1"
+              >
+                Open /roadmaps to track these gaps <ArrowRight className="h-3 w-3" />
+              </Link>
+            </div>
+          </div>
+
+          {/* Per-topic rubric */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {scorecard.rubric.map((item) => (
               <div
@@ -782,7 +1050,7 @@ function MockInterviewInner() {
                   <span
                     className={cn(
                       "rounded-lg px-2.5 py-1 text-xs font-bold",
-                      item.score >= 75
+                      item.score >= 72
                         ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300"
                         : item.score > 0
                           ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
@@ -820,7 +1088,7 @@ function MockInterviewInner() {
                   )}
                 >
                   <span className="font-bold mr-2">
-                    {t.speaker === "AI" ? `AI [${t.requirementId}]` : "You"}:
+                    {t.speaker === "AI" ? "Ananya (AI)" : "You"}:
                   </span>
                   {t.text}
                 </div>

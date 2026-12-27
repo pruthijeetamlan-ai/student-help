@@ -37,7 +37,8 @@ export default function HomePage() {
   } = useApp();
 
   const urgentJobs = [...jobs]
-    .sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime())
+    .filter((j) => Boolean(j.deadline))
+    .sort((a, b) => new Date(a.deadline!).getTime() - new Date(b.deadline!).getTime())
     .slice(0, 3);
 
   const pinnedHackathons = seedHackathons.filter((h) => pinnedHackathonIds.includes(h.id));
@@ -227,7 +228,8 @@ export default function HomePage() {
           <div className="space-y-2.5">
             {urgentJobs.map((job) => {
               const r = getJobReadiness(job);
-              const urgent = daysUntil(job.deadline) <= 7;
+              const d = daysUntil(job.deadline);
+              const urgent = d !== null && d <= 7;
               return (
                 <Link
                   key={job.id}

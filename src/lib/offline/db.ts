@@ -12,11 +12,20 @@ import type {
 
 export interface DownloadedMediaItem {
   id: string;
+  userId?: string;
   bookProjectId: string;
   episodeId: string;
+  episodeNumber?: number;
+  durationMin?: number;
+  pageRange?: string | null;
+  totalPages?: number;
+  sourceType?: "PDF_UPLOAD" | "TITLE_RESEARCH";
+  groundingNotice?: string;
   title: string;
   languageMode: "ENGLISH" | "HINGLISH";
   vttContent: string;
+  vttEnglish?: string;
+  vttHinglish?: string;
   slidesJson: string;
   summaryText: string;
   sizeBytes: number;

@@ -262,12 +262,48 @@ export function buildGroundedQuestion(
 /**
  * Evaluates candidate transcript strictly against extracted JD requirements and links gaps to /roadmaps milestones.
  */
+export function detectCandidateLevel(
+  turns: InterviewTurn[],
+  overallScore: number
+): "Beginner" | "Intermediate" | "Advanced" {
+  const candidateTexts = turns.filter((t) => t.speaker === "CANDIDATE").map((t) => t.text);
+  const totalWords = candidateTexts.join(" ").trim().split(/\s+/).filter(Boolean).length;
+  const avgWords = candidateTexts.length ? totalWords / candidateTexts.length : 0;
+  const advancedTerms = [
+    "p99",
+    "idempotent",
+    "hnsw",
+    "leakage",
+    "explain analyze",
+    "backpressure",
+    "dead-letter",
+    "optimistic",
+    "ssrf",
+    "timing",
+    "trade-off",
+    "tradeoff",
+    "readiness probe",
+    "sigterm",
+    "guardrail",
+  ];
+  const combined = candidateTexts.join(" ").toLowerCase();
+  const advHits = advancedTerms.filter((t) => combined.includes(t)).length;
+
+  if (overallScore >= 80 && (advHits >= 2 || avgWords >= 42)) return "Advanced";
+  if (overallScore >= 58 || avgWords >= 22 || advHits >= 1) return "Intermediate";
+  return "Beginner";
+}
+
 export function evaluateInterviewGrounded(
   jd: ParsedJDSchema,
   turns: InterviewTurn[],
   difficulty: DifficultyTier
 ): {
   overallScore: number;
+  detectedLevel: "Beginner" | "Intermediate" | "Advanced";
+  verdict: "SELECTED" | "REJECTED";
+  verdictReasons: string[];
+  whatToLearnNext: string[];
   rubric: RubricEvaluationItem[];
   roadmapGapIds: string[];
   summary: string;
@@ -381,12 +417,68 @@ export function evaluateInterviewGrounded(
     )
   );
 
-  const summary =
-    overallScore >= 80
-      ? `Interview-ready signal for ${jd.company}'s ${jd.role} (${jd.groundingHash}). Focus on polishing your weakest rubric item before applying.`
-      : overallScore >= 58
-        ? `Promising foundation for ${jd.role}. Close ${roadmapGapIds.length || 1} roadmap gap(s) below and re-run at High difficulty.`
-        : `Early-stage prep run. Every scored rubric item maps straight to an extracted JD requirement — use the linked roadmap milestones to close core gaps first.`;
+  const detectedLevel = detectCandidateLevel(turns, overallScore);
+  const threshold = difficulty === "HIGH" ? 75 : difficulty === "MEDIUM" ? 70 : 65;
+  const verdict: "SELECTED" | "REJECTED" = overallScore >= threshold ? "SELECTED" : "REJECTED";
 
-  return { overallScore, rubric, roadmapGapIds, summary };
+  const strengths = rubric.filter((r) => r.score >= 72).map((r) => r.label);
+  const weakItems = rubric.filter((r) => r.score < 72);
+
+  const verdictReasons: string[] = [];
+  if (verdict === "SELECTED") {
+    verdictReasons.push(
+      `Cleared the ${threshold}% ${difficulty.toLowerCase()} bar with an overall score of ${overallScore}% (${detectedLevel} level).`
+    );
+    if (strengths.length > 0) {
+      verdictReasons.push(`Strong answers on: ${strengths.slice(0, 3).join(", ")}.`);
+    }
+    if (weakItems.length > 0) {
+      verdictReasons.push(
+        `Minor follow-up needed on ${weakItems[0].label} to perform even better in final rounds.`
+      );
+    }
+  } else {
+    verdictReasons.push(
+      `Overall score (${overallScore}%) came in below the ${threshold}% bar for ${difficulty.toLowerCase()} difficulty (${detectedLevel} level detected).`
+    );
+    if (weakItems.length > 0) {
+      verdictReasons.push(
+        `Key gaps: ${weakItems
+          .slice(0, 3)
+          .map((w) => `${w.label} (${w.score}%)`)
+          .join(", ")}.`
+      );
+    }
+    const hintsCount = hintsUsedByReq.size;
+    if (hintsCount > 0) {
+      verdictReasons.push(`Used hints on ${hintsCount} question(s) — build intuition to answer unassisted.`);
+    }
+  }
+
+  const whatToLearnNext: string[] = weakItems.length
+    ? weakItems.slice(0, 4).map((w) =>
+        w.linkedMilestoneTitle
+          ? `Study ${w.label} — complete "${w.linkedMilestoneTitle}" on /roadmaps and add 1 concrete project metric.`
+          : `Practice explaining ${w.label} with a real bug/trade-off example and a measurable result.`
+      )
+    : [
+        "Move up one difficulty tier and practice without hints.",
+        "Record a 2-minute walkthrough of a shipped project highlighting trade-offs and p99 metrics.",
+      ];
+
+  const summary =
+    verdict === "SELECTED"
+      ? `Selected! Strong ${detectedLevel.toLowerCase()}-level signal for ${jd.role}. Review the polish notes below before your real loop.`
+      : `Not selected this round (${detectedLevel} level detected). Follow the "What to learn next" plan below and retake with fresh questions.`;
+
+  return {
+    overallScore,
+    detectedLevel,
+    verdict,
+    verdictReasons,
+    whatToLearnNext,
+    rubric,
+    roadmapGapIds,
+    summary,
+  };
 }

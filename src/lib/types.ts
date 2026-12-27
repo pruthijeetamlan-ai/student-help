@@ -24,7 +24,11 @@ export interface UserProfile {
   reputationScore: number;
   bio: string;
   isPublicPortfolio: boolean;
+  provider?: "google" | "github" | "guest";
+  avatarUrl?: string;
 }
+
+export type CompanyTier = "FAANG" | "PRODUCT" | "OPEN_SOURCE" | "STARTUP";
 
 export interface JobListing {
   id: string;
@@ -35,13 +39,18 @@ export interface JobListing {
   remote: boolean;
   stipendMonthlyInr: number | null;
   eligibleYears: number[];
+  eligibilityText?: string;
   requiredSkills: string[];
   preferredSkills: string[];
   responsibilities: string[];
   tools: string[];
   applyUrl: string;
   verifiedSource: string;
-  deadline: string; // ISO date
+  deadline: string | null; // ISO date, or null if cycle not yet published (never invent dates!)
+  deadlineNote?: string;
+  lastVerifiedAt?: string; // ISO date of last official verification
+  companyTier?: CompanyTier;
+  programType?: "INTERNSHIP" | "FELLOWSHIP" | "GSOC";
   isActive: boolean;
   description: string;
 }
@@ -58,7 +67,7 @@ export interface ApplicationRecord {
 
 export interface RoadmapMilestone {
   id: string;
-  trackSlug: RoadmapTrackType;
+  trackSlug: RoadmapTrackType | "CUSTOM";
   year: number;
   title: string;
   description: string;
@@ -69,10 +78,12 @@ export interface RoadmapMilestone {
 }
 
 export interface RoadmapTrack {
-  slug: RoadmapTrackType;
+  slug: RoadmapTrackType | "CUSTOM";
   title: string;
   description: string;
   milestones: RoadmapMilestone[];
+  generatedForGoal?: string;
+  generatedAt?: string;
 }
 
 export interface OpenSourceRepo {
@@ -198,12 +209,16 @@ export interface ParsedJDSchema {
   sourceLabel: string;
 }
 
+export type CandidateLevel = "Beginner" | "Intermediate" | "Advanced";
+export type InterviewVerdict = "SELECTED" | "REJECTED";
+
 export interface InterviewTurn {
   id: string;
   speaker: "AI" | "CANDIDATE";
   text: string;
   requirementId: string;
   hintUsed?: boolean;
+  explanation?: string;
   timestampMs: number;
 }
 
@@ -219,8 +234,15 @@ export interface RubricEvaluationItem {
 
 export interface MockInterviewRecord {
   id: string;
+  userId?: string;
+  mode?: "JD" | "DOMAIN";
+  domain?: string;
   jobId?: string;
   difficulty: DifficultyTier;
+  detectedLevel?: CandidateLevel;
+  verdict?: InterviewVerdict;
+  verdictReasons?: string[];
+  whatToLearnNext?: string[];
   parsedJd: ParsedJDSchema;
   durationSeconds: number;
   turns: InterviewTurn[];
@@ -281,6 +303,17 @@ export interface ChatMessage {
   citations?: string[];
   quickLinks?: Array<{ label: string; href: string }>;
   createdAt: string;
+}
+
+export interface AppAlert {
+  id: string;
+  category: "DEADLINE" | "HACKATHON" | "UPDATE" | "SYNC";
+  severity: "urgent" | "info" | "success";
+  title: string;
+  message: string;
+  href?: string;
+  createdAt: string;
+  read: boolean;
 }
 
 export interface SyncQueueItem {

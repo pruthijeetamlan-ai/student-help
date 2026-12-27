@@ -49,7 +49,7 @@ async function main() {
       await prisma.jobListing.upsert({
         where: { id: job.id },
         update: {
-          deadline: new Date(job.deadline),
+          deadline: job.deadline ? new Date(job.deadline) : new Date("2099-12-31T00:00:00.000Z"),
           isActive: job.isActive,
         },
         create: {
@@ -67,7 +67,7 @@ async function main() {
           tools: job.tools,
           applyUrl: job.applyUrl,
           verifiedSource: job.verifiedSource,
-          deadline: new Date(job.deadline),
+          deadline: job.deadline ? new Date(job.deadline) : new Date("2099-12-31T00:00:00.000Z"),
           isActive: job.isActive,
           description: job.description,
         },

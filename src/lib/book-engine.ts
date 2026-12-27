@@ -17,7 +17,7 @@ export interface VolumePlan {
  * - 901+ pages (1,000+ textbooks) -> 8–12+ hour master series (16+ episodes) via hierarchical Map-Reduce
  */
 export function computeVolumePlan(totalPages: number): VolumePlan {
-  const safePages = Math.max(10, Math.min(2500, Math.round(totalPages)));
+  const safePages = Math.max(1, Math.min(10000, Math.round(totalPages)));
   if (safePages <= 150) {
     const mins = Math.max(10, Math.min(20, Math.round(safePages * 0.14)));
     return {

@@ -34,19 +34,34 @@ export function isNonMedicalEngineeringListing(input: {
   return !EXCLUDED_DOMAIN_TERMS.some((term) => haystack.includes(term));
 }
 
-export function daysUntil(isoDate: string): number {
+export function daysUntil(isoDate: string | null | undefined): number | null {
+  if (!isoDate) return null;
   const target = new Date(isoDate).getTime();
+  if (Number.isNaN(target)) return null;
   const now = Date.now();
   return Math.ceil((target - now) / (1000 * 60 * 60 * 24));
 }
 
-export function formatDeadlineLabel(isoDate: string): string {
+export function formatDeadlineLabel(isoDate: string | null | undefined, fallback?: string): string {
+  if (!isoDate) return fallback || "Check official portal";
   const d = daysUntil(isoDate);
+  if (d === null) return fallback || "Check official portal";
   if (d < 0) return "Closed";
   if (d === 0) return "Closes today";
   if (d === 1) return "1 day left";
   if (d <= 7) return `${d} days left`;
   return new Date(isoDate).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function formatVerifiedDate(isoDate?: string): string {
+  if (!isoDate) return "Not yet verified";
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return "Not yet verified";
+  return parsed.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",

@@ -159,7 +159,26 @@ export class VoicePipelineController {
     }
   }
 
-  public speak(text: string, lang = "en-IN", onComplete?: () => void) {
+  public static getNaturalVoices(): SpeechSynthesisVoice[] {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
+    const voices = window.speechSynthesis.getVoices();
+    return voices
+      .filter((v) => v.lang.toLowerCase().startsWith("en"))
+      .sort((a, b) => {
+        const score = (v: SpeechSynthesisVoice) => {
+          const n = v.name.toLowerCase();
+          let s = 0;
+          if (n.includes("natural") || n.includes("neural") || n.includes("online")) s += 10;
+          if (n.includes("google") || n.includes("neerja") || n.includes("aria") || n.includes("jenny") || n.includes("samantha")) s += 6;
+          if (v.lang.toLowerCase().startsWith("en-in")) s += 3;
+          if (v.lang.toLowerCase().startsWith("en-gb") || v.lang.toLowerCase().startsWith("en-us")) s += 2;
+          return s;
+        };
+        return score(b) - score(a);
+      });
+  }
+
+  public speak(text: string, lang = "en-IN", onComplete?: () => void, voiceName?: string) {
     this.stopSpeaking();
     this.currentAudioAbort = new AbortController();
 
@@ -176,14 +195,14 @@ export class VoicePipelineController {
     const synth = window.speechSynthesis;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = lang;
-    utterance.rate = 1.02;
-    utterance.pitch = 1.0;
+    utterance.rate = 0.97;
+    utterance.pitch = 1.02;
 
-    const voices = synth.getVoices();
-    const preferred =
-      voices.find((v) => v.lang.toLowerCase().startsWith("en-in")) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-    if (preferred) utterance.voice = preferred;
+    const ranked = VoicePipelineController.getNaturalVoices();
+    const chosen = voiceName
+      ? ranked.find((v) => v.name === voiceName)
+      : ranked[0];
+    if (chosen) utterance.voice = chosen;
 
     utterance.onstart = () => this.options.onStateChange("speaking");
     utterance.onend = () => {

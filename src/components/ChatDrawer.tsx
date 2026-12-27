@@ -2,25 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Bot, Languages, Send, ShieldCheck, Sparkles, X, ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Bot, Languages, Send, Sparkles, X } from "lucide-react";
 import { getOfflineDb } from "@/lib/offline/db";
 import type { ChatLanguage, ChatMessage } from "@/lib/types";
 import { cn, makeEventId } from "@/lib/utils";
 import { useApp } from "./AppProvider";
-
-const INITIAL_MESSAGE: ChatMessage = {
-  id: "msg_welcome",
-  role: "assistant",
-  language: "auto",
-  content:
-    "Hey! Main tumhara ProofGrid AI mentor hoon — English ya Romanized Hinglish dono mein pooch sakte ho.\n\nTry: \"Razorpay internship deadline kya hai?\" or \"How is my GSoC roadmap progress?\"",
-  citations: ["Anti-Hallucination Guardrail Active"],
-  quickLinks: [
-    { label: "Active Jobs", href: "/jobs" },
-    { label: "Mock Interview", href: "/mock-interview" },
-  ],
-  createdAt: new Date().toISOString(),
-};
 
 export function ChatInterface({
   compact = false,
@@ -31,7 +17,7 @@ export function ChatInterface({
 }) {
   const { isOnline } = useApp();
   const [language, setLanguage] = useState<ChatLanguage>("auto");
-  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_MESSAGE]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -60,7 +46,8 @@ export function ChatInterface({
       createdAt: new Date().toISOString(),
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
     setInput("");
     setLoading(true);
 
@@ -75,12 +62,12 @@ export function ChatInterface({
           language,
           content:
             language === "hi-en"
-              ? "Abhi offline mode active hai — main deadline guess nahi karunga. Cached /jobs aur /roadmaps tabs seedhe kholo; internet aate hi main live check kar dunga!"
-              : "You're currently offline — I won't guess live deadlines. Browse your cached /jobs, /roadmaps, and saved interview transcripts locally until you reconnect.",
-          citations: ["Offline Guardrail • IndexedDB"],
+              ? "Abhi tum offline ho, toh live updates fetch nahi kar sakta. Cached Jobs, Roadmaps, aur Offline Library abhi bhi kaam kar rahe hain."
+              : "You're currently offline, so I can't fetch live updates right now. Your cached Jobs, Roadmaps, transcripts, and Offline Library are still available.",
+          citations: [],
           quickLinks: [
             { label: "Cached Jobs", href: "/jobs" },
-            { label: "Roadmaps", href: "/roadmaps" },
+            { label: "Offline Library", href: "/book-studio" },
           ],
           createdAt: new Date().toISOString(),
         };
@@ -92,7 +79,11 @@ export function ChatInterface({
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, language }),
+        body: JSON.stringify({
+          message: text,
+          language,
+          history: nextHistory.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+        }),
       });
       const data = (await res.json()) as {
         reply: string;
@@ -119,7 +110,7 @@ export function ChatInterface({
           id: makeEventId("err"),
           role: "assistant",
           language,
-          content: "Network glitch — please retry in a moment. No unverified data shown.",
+          content: "Couldn't reach the chat service just now. Please try again in a moment.",
           createdAt: new Date().toISOString(),
         },
       ]);
@@ -129,14 +120,21 @@ export function ChatInterface({
   };
 
   const quickPrompts = [
-    "Razorpay deadline kya hai?",
-    "Google internship deadline?",
-    "GSoC roadmap progress?",
-    "Book Studio RAG concepts?",
+    "Google STEP eligibility?",
+    "B-Tree vs LSM-Tree explain karo",
+    "Resume non-IIT tips",
+    "GSoC kaise crack karoon?",
   ];
 
   return (
-    <div className={cn("flex flex-col bg-white dark:bg-slate-950", compact ? "h-full" : "h-[calc(100vh-11rem)] min-h-[520px] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden")}>
+    <div
+      className={cn(
+        "flex flex-col bg-white dark:bg-slate-950",
+        compact
+          ? "h-full"
+          : "h-[calc(100vh-11rem)] min-h-[520px] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
+      )}
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-4 py-3 bg-slate-50/80 dark:bg-slate-900/70">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -144,14 +142,9 @@ export function ChatInterface({
             <Bot className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <p className="text-sm font-semibold truncate">ProofGrid Copilot</p>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                <ShieldCheck className="h-3 w-3" /> Grounded
-              </span>
-            </div>
+            <p className="text-sm font-semibold truncate">ProofGrid AI</p>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              English & Romanized Hinglish • No fake deadlines
+              English & Hinglish mentor
             </p>
           </div>
         </div>
@@ -194,6 +187,15 @@ export function ChatInterface({
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        {messages.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-5 text-center space-y-2 my-6">
+            <Bot className="h-7 w-7 mx-auto text-indigo-500" />
+            <p className="text-sm font-semibold">Ask anything about jobs, tech concepts, or prep</p>
+            <p className="text-xs text-slate-500">
+              Type naturally in English or Hinglish — pick a suggestion below or start typing.
+            </p>
+          </div>
+        )}
         {messages.map((msg) => (
           <div
             key={msg.id}
@@ -240,7 +242,7 @@ export function ChatInterface({
         {loading && (
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Languages className="h-3.5 w-3.5 animate-pulse text-indigo-500" />
-            Checking grounded jobs, roadmap & Book Studio RAG…
+            Thinking…
           </div>
         )}
         <div ref={bottomRef} />
@@ -271,7 +273,7 @@ export function ChatInterface({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask in English or Hinglish (e.g. 'mera roadmap status kya hai?')…"
+          placeholder="Ask anything in English or Hinglish…"
           className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
         />
         <button
@@ -297,10 +299,10 @@ export function FloatingChatDrawer() {
           type="button"
           onClick={() => setChatDrawerOpen(true)}
           className="no-print fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-40 flex items-center gap-2 rounded-full bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/30 hover:bg-indigo-700 active:scale-95 transition"
-          aria-label="Open Hinglish AI Chat"
+          aria-label="Open AI Chat"
         >
           <Bot className="h-5 w-5" />
-          <span className="hidden sm:inline">Ask AI (Hinglish)</span>
+          <span className="hidden sm:inline">Ask AI</span>
         </button>
       )}
 

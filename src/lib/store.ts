@@ -19,12 +19,14 @@ import {
   seedRoadmaps,
 } from "./seed-data";
 import type {
+  ApplicationRecord,
   BookProjectRecord,
   Hackathon,
   JobListing,
   Mentor,
   MentorBooking,
   MentorEndorsement,
+  MockInterviewRecord,
   OpenSourceRepo,
   PeerReview,
   PullRequestLog,
@@ -35,10 +37,21 @@ import type {
 } from "./types";
 import { isNonMedicalEngineeringListing } from "./utils";
 
+export interface PerUserSavedState {
+  completedMilestones: string[];
+  bookmarkedJobIds: string[];
+  applications: Record<string, ApplicationRecord>;
+  pinnedHackathonIds: string[];
+  transcripts: MockInterviewRecord[];
+  updatedAt: string;
+}
+
 interface ServerMemoryState {
   user: UserProfile;
+  userStates: Map<string, PerUserSavedState>;
   jobs: JobListing[];
   roadmaps: RoadmapTrack[];
+  customRoadmap: RoadmapTrack | null;
   repos: OpenSourceRepo[];
   pullRequests: PullRequestLog[];
   hackathons: Hackathon[];
@@ -59,11 +72,13 @@ export function getServerStore(): ServerMemoryState {
   if (!g.__proofgridState) {
     g.__proofgridState = {
       user: { ...demoUser },
+      userStates: new Map<string, PerUserSavedState>(),
       jobs: seedJobs.filter(isNonMedicalEngineeringListing),
       roadmaps: seedRoadmaps.map((t) => ({
         ...t,
         milestones: [...t.milestones],
       })),
+      customRoadmap: null,
       repos: [...seedRepos],
       pullRequests: [...seedPullRequests],
       hackathons: [...seedHackathons],

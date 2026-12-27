@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Bot, Languages, Send, ShieldCheck, Sparkles, X, ArrowUpRight } from "lucide-react";
 import { getOfflineDb } from "@/lib/offline/db";
 import type { ChatLanguage, ChatMessage } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, makeEventId } from "@/lib/utils";
 import { useApp } from "./AppProvider";
 
 const INITIAL_MESSAGE: ChatMessage = {
@@ -53,7 +53,7 @@ export function ChatInterface({
     if (!text || loading) return;
 
     const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
+      id: makeEventId("u"),
       role: "user",
       language,
       content: text,
@@ -70,7 +70,7 @@ export function ChatInterface({
     try {
       if (!isOnline) {
         const offlineMsg: ChatMessage = {
-          id: `a_${Date.now()}`,
+          id: makeEventId("a"),
           role: "assistant",
           language,
           content:
@@ -102,7 +102,7 @@ export function ChatInterface({
       };
 
       const aiMsg: ChatMessage = {
-        id: `a_${Date.now()}`,
+        id: makeEventId("a"),
         role: "assistant",
         language: data.detectedLanguage ?? language,
         content: data.reply,
@@ -116,7 +116,7 @@ export function ChatInterface({
       setMessages((prev) => [
         ...prev,
         {
-          id: `err_${Date.now()}`,
+          id: makeEventId("err"),
           role: "assistant",
           language,
           content: "Network glitch — please retry in a moment. No unverified data shown.",

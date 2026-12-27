@@ -33,7 +33,7 @@ import type {
   ParsedJDSchema,
   RubricEvaluationItem,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, makeEventId, nowMs } from "@/lib/utils";
 import { type InterviewerState, VoicePipelineController } from "@/lib/voice/pipeline";
 
 function MockInterviewInner() {
@@ -79,14 +79,6 @@ function MockInterviewInner() {
       .toArray()
       .then((rows) => setPastSessions(rows));
   }, []);
-
-  useEffect(() => {
-    const jid = searchParams.get("jobId");
-    if (jid) {
-      setSourceMode("job");
-      setSelectedJobId(jid);
-    }
-  }, [searchParams]);
 
   // Session timer
   useEffect(() => {
@@ -206,12 +198,12 @@ function MockInterviewInner() {
 
     const currentReq = parsedJd.requirements[qIndex % parsedJd.requirements.length];
     const userTurn: InterviewTurn = {
-      id: `cand_${Date.now()}`,
+      id: makeEventId("cand"),
       speaker: "CANDIDATE",
       text: typedAnswer.trim(),
       requirementId: currentReq.id,
       hintUsed: hintUsedForCurrent,
-      timestampMs: Date.now() - startMsRef.current,
+      timestampMs: nowMs() - startMsRef.current,
     };
 
     const nextTurns = [...turns, userTurn];

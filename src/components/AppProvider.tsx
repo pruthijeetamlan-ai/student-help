@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { getOfflineDb } from "@/lib/offline/db";
 import { drainSyncQueue, enqueueSyncMutation } from "@/lib/offline/sync-manager";
 import {
@@ -46,34 +46,57 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+const INITIAL_APPLICATIONS: Record<string, ApplicationRecord> = {
+  job_razorpay_sde: {
+    id: "app_rzp",
+    jobId: "job_razorpay_sde",
+    stage: "REFERRAL_REQUESTED",
+    notes: "Sent portfolio link + Oppia PR #20412 to backend engineer.",
+    referralName: "Karan Mehta",
+    coldDmSentAt: "2026-12-25T09:00:00.000Z",
+    updatedAt: "2026-12-25T09:00:00.000Z",
+  },
+  job_supabase_dx: {
+    id: "app_supa",
+    jobId: "job_supabase_dx",
+    stage: "SAVED",
+    notes: "Highlight IndexedDB offline sync work before applying.",
+    referralName: "",
+    coldDmSentAt: null,
+    updatedAt: "2026-12-27T08:00:00.000Z",
+  },
+};
+
+function subscribeOnlineStatus(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function getOnlineSnapshot() {
+  return typeof navigator !== "undefined" ? navigator.onLine : true;
+}
+
+function getOnlineServerSnapshot() {
+  return true;
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile>(demoUser);
   const [jobs, setJobs] = useState<JobListing[]>(seedJobs);
   const [completedMilestones, setCompletedMilestones] = useState<string[]>(defaultCompletedMilestones);
   const [bookmarkedJobIds, setBookmarkedJobIds] = useState<string[]>(["job_razorpay_sde", "job_supabase_dx"]);
-  const [applications, setApplications] = useState<Record<string, ApplicationRecord>>({
-    job_razorpay_sde: {
-      id: "app_rzp",
-      jobId: "job_razorpay_sde",
-      stage: "REFERRAL_REQUESTED",
-      notes: "Sent portfolio link + Oppia PR #20412 to backend engineer.",
-      referralName: "Karan Mehta",
-      coldDmSentAt: new Date(Date.now() - 2 * 86400000).toISOString(),
-      updatedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
-    },
-    job_supabase_dx: {
-      id: "app_supa",
-      jobId: "job_supabase_dx",
-      stage: "SAVED",
-      notes: "Highlight IndexedDB offline sync work before applying.",
-      referralName: "",
-      coldDmSentAt: null,
-      updatedAt: new Date().toISOString(),
-    },
-  });
+  const [applications, setApplications] = useState<Record<string, ApplicationRecord>>(INITIAL_APPLICATIONS);
   const [pinnedHackathonIds, setPinnedHackathonIds] = useState<string[]>(["hack_gsoc_2027", "hack_ai_agents"]);
   const [pullRequests, setPullRequests] = useState<PullRequestLog[]>(seedPullRequests);
-  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const isOnline = useSyncExternalStore(
+    subscribeOnlineStatus,
+    getOnlineSnapshot,
+    getOnlineServerSnapshot
+  );
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
@@ -96,10 +119,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Hydrate offline IndexedDB + register Service Worker + wire online/offline listeners
+  // Hydrate offline IndexedDB + register Service Worker + wire reconnect sync
   useEffect(() => {
-    setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
-
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {
         /* ignore registration errors in private/restricted tabs */
@@ -163,16 +184,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const handleOnline = () => {
-      setIsOnline(true);
       void triggerManualSync();
     };
-    const handleOffline = () => setIsOnline(false);
 
     window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
     return () => {
       window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
     };
   }, [refreshQueueCount, triggerManualSync]);
 

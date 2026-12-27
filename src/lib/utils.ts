@@ -137,3 +137,14 @@ I'm a Year ${params.year} student from ${params.college} building proof-of-work 
 
 If you have a minute, would you be open to sharing a referral? Happy to tailor a quick summary. Thanks!`;
 }
+
+let eventCounter = 0;
+
+export function makeEventId(prefix: string): string {
+  eventCounter += 1;
+  return `${prefix}_${Date.now()}_${eventCounter}`;
+}
+
+export function nowMs(): number {
+  return Date.now();
+}

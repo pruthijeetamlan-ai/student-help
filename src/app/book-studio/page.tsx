@@ -18,6 +18,7 @@ import {
   Sparkles,
   Subtitles,
   Trash2,
+  Video,
   Volume2,
 } from "lucide-react";
 import { computeVolumePlan, generateBookProject } from "@/lib/book-engine";
@@ -61,6 +62,14 @@ export default function BookStudioPage() {
   const [pdfFileName, setPdfFileName] = useState("");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [renderJob, setRenderJob] = useState<{
+    status: "NOT_STARTED" | "QUEUED" | "RENDERING" | "COMPLETED" | "FAILED";
+    stage?: string;
+    mp4Url?: string;
+    mp3Url?: string;
+    fileSizeBytes?: number;
+    error?: string;
+  }>({ status: "NOT_STARTED" });
 
   const volumePlan = computeVolumePlan(pages);
   const offlineSavedIds = offlineItems.map((r) => r.episodeId);
@@ -138,6 +147,70 @@ export default function BookStudioPage() {
 
   const currentEp = activeProject.episodes[activeEpIdx] ?? activeProject.episodes[0];
   const currentSlide = currentEp?.slides[activeSlideIdx] ?? currentEp?.slides[0];
+
+  // Check & poll background MP4 render status for the active episode
+  useEffect(() => {
+    if (!currentEp) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const checkStatus = async () => {
+      try {
+        const res = await fetch(
+          `/api/book-studio/render?bookProjectId=${encodeURIComponent(activeProject.id)}&episodeNumber=${currentEp.episodeNumber}`
+        );
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as typeof renderJob;
+        if (!active) return;
+        setRenderJob(data);
+        if (data.status === "QUEUED" || data.status === "RENDERING") {
+          timer = setTimeout(() => void checkStatus(), 2000);
+        }
+      } catch {
+        /* offline */
+      }
+    };
+
+    void checkStatus();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeProject.id, currentEp]);
+
+  const startMp4Render = async () => {
+    if (!currentEp) return;
+    setRenderJob({ status: "QUEUED", stage: "Submitting background worker job…" });
+    try {
+      const res = await fetch("/api/book-studio/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookProjectId: activeProject.id,
+          episodeNumber: currentEp.episodeNumber,
+          projectTitle: activeProject.title,
+          episodeTitle: currentEp.title,
+          totalPages: activeProject.totalPages,
+          languageMode: subtitleMode,
+          slides: currentEp.slides,
+        }),
+      });
+      const data = (await res.json()) as { status?: string; error?: string };
+      if (!res.ok) {
+        setRenderJob({
+          status: "FAILED",
+          error: data.error ?? `Render failed (HTTP ${res.status})`,
+        });
+        return;
+      }
+      setRenderJob({ status: "QUEUED", stage: "Background FFmpeg worker running…" });
+    } catch {
+      setRenderJob({
+        status: "FAILED",
+        error: "Could not reach render API.",
+      });
+    }
+  };
 
   // Narration playback via Web Speech API
   useEffect(() => {
@@ -753,6 +826,23 @@ export default function BookStudioPage() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => void startMp4Render()}
+              disabled={renderJob.status === "QUEUED" || renderJob.status === "RENDERING"}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 px-3.5 py-2 text-xs font-bold text-slate-950 transition"
+            >
+              {renderJob.status === "QUEUED" || renderJob.status === "RENDERING" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Video className="h-3.5 w-3.5" />
+              )}
+              {renderJob.status === "QUEUED" || renderJob.status === "RENDERING"
+                ? "Rendering MP4…"
+                : renderJob.status === "COMPLETED"
+                  ? "Re-render MP4"
+                  : "Render Real MP4"}
+            </button>
+            <button
+              type="button"
               onClick={() => void saveEpisodeOffline()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 transition"
             >
@@ -796,6 +886,61 @@ export default function BookStudioPage() {
               <RefreshCw className="h-3.5 w-3.5" /> Sync to Roadmaps + Chat + Mock
             </button>
           </div>
+
+          {/* Rendered Real MP4 Video Player */}
+          {renderJob.status !== "NOT_STARTED" && (
+            <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-900 p-4 space-y-3 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold flex items-center gap-2">
+                  <Video className="h-4 w-4 text-amber-500" />
+                  MP4 Video Output ({renderJob.status})
+                </p>
+                {renderJob.stage && (
+                  <span className="text-[11px] text-slate-500">{renderJob.stage}</span>
+                )}
+              </div>
+
+              {renderJob.status === "FAILED" && renderJob.error && (
+                <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 rounded-xl px-3 py-2 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" /> {renderJob.error}
+                </p>
+              )}
+
+              {renderJob.status === "COMPLETED" && renderJob.mp4Url && (
+                <div className="space-y-2.5">
+                  <video
+                    controls
+                    preload="metadata"
+                    src={renderJob.mp4Url}
+                    className="w-full rounded-xl bg-black aspect-video"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500">
+                      H.264/AAC MP4 • {renderJob.fileSizeBytes ? formatBytes(renderJob.fileSizeBytes) : "Ready"}
+                    </span>
+                    <div className="flex gap-2">
+                      <a
+                        href={renderJob.mp4Url}
+                        download={`${activeProject.id}_ep${currentEp?.episodeNumber ?? 1}.mp4`}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 font-semibold"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Download MP4
+                      </a>
+                      {renderJob.mp3Url && (
+                        <a
+                          href={renderJob.mp3Url}
+                          download={`${activeProject.id}_ep${currentEp?.episodeNumber ?? 1}.mp3`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 font-semibold"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Download MP3
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Dedicated Offline Library Panel (BUG 1 FIX) */}
           <div className="rounded-2xl border border-sky-200 dark:border-sky-900 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-sm">

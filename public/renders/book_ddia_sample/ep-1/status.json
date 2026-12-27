@@ -1,0 +1,15 @@
+{
+  "bookProjectId": "book_ddia_sample",
+  "episodeNumber": 1,
+  "totalPages": 957,
+  "updatedAt": "2026-12-27T06:07:00.249Z",
+  "status": "COMPLETED",
+  "stage": "Done",
+  "mp4Path": "c:\\Users\\pruth\\OneDrive\\Desktop\\Student help\\public\\renders\\book_ddia_sample\\ep-1\\episode.mp4",
+  "mp3Path": "c:\\Users\\pruth\\OneDrive\\Desktop\\Student help\\public\\renders\\book_ddia_sample\\ep-1\\summary.mp3",
+  "mp4Url": "/renders/book_ddia_sample/ep-1/episode.mp4",
+  "mp3Url": "/renders/book_ddia_sample/ep-1/summary.mp3",
+  "fileSizeBytes": 886546,
+  "ttsSlidesCount": 3,
+  "slideCount": 3
+}

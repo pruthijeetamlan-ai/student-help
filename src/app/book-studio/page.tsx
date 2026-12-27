@@ -148,6 +148,8 @@ export default function BookStudioPage() {
   const currentEp = activeProject.episodes[activeEpIdx] ?? activeProject.episodes[0];
   const currentSlide = currentEp?.slides[activeSlideIdx] ?? currentEp?.slides[0];
 
+  const [pollTick, setPollTick] = useState(0);
+
   // Check & poll background MP4 render status for the active episode
   useEffect(() => {
     if (!currentEp) return;
@@ -159,15 +161,36 @@ export default function BookStudioPage() {
         const res = await fetch(
           `/api/book-studio/render?bookProjectId=${encodeURIComponent(activeProject.id)}&episodeNumber=${currentEp.episodeNumber}`
         );
-        if (!res.ok || !active) return;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          if (active) {
+            setRenderJob({
+              status: "FAILED",
+              error: errData.error ?? `Status check failed (HTTP ${res.status})`,
+            });
+          }
+          return;
+        }
         const data = (await res.json()) as typeof renderJob;
         if (!active) return;
-        setRenderJob(data);
+        setRenderJob((prev) => {
+          // If we just queued an external render and Vercel's local disk has no status.json yet,
+          // keep showing the queued state until polling times out or completes.
+          if (data.status === "NOT_STARTED" && prev.status === "QUEUED") {
+            return prev;
+          }
+          return data;
+        });
         if (data.status === "QUEUED" || data.status === "RENDERING") {
           timer = setTimeout(() => void checkStatus(), 2000);
         }
-      } catch {
-        /* offline */
+      } catch (err) {
+        if (active) {
+          setRenderJob({
+            status: "FAILED",
+            error: err instanceof Error ? err.message : "Network error checking render status.",
+          });
+        }
       }
     };
 
@@ -176,7 +199,7 @@ export default function BookStudioPage() {
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [activeProject.id, currentEp]);
+  }, [activeProject.id, currentEp, pollTick]);
 
   const startMp4Render = async () => {
     if (!currentEp) return;
@@ -195,7 +218,11 @@ export default function BookStudioPage() {
           slides: currentEp.slides,
         }),
       });
-      const data = (await res.json()) as { status?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: string;
+        error?: string;
+        mode?: string;
+      };
       if (!res.ok) {
         setRenderJob({
           status: "FAILED",
@@ -203,11 +230,18 @@ export default function BookStudioPage() {
         });
         return;
       }
-      setRenderJob({ status: "QUEUED", stage: "Background FFmpeg worker running…" });
-    } catch {
+      setRenderJob({
+        status: "QUEUED",
+        stage:
+          data.mode === "external-worker"
+            ? "Dispatched to Render video worker…"
+            : "Background FFmpeg worker running…",
+      });
+      setPollTick((t) => t + 1);
+    } catch (err) {
       setRenderJob({
         status: "FAILED",
-        error: "Could not reach render API.",
+        error: err instanceof Error ? err.message : "Could not reach render API.",
       });
     }
   };

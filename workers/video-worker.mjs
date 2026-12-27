@@ -11,6 +11,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { createRequire } from "node:module";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -319,21 +320,88 @@ export async function renderEpisodeMp4(job) {
 const args = process.argv.slice(2);
 if (args.includes("--serve")) {
   const port = Number(process.env.PORT || 4100);
-  const server = http.createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/health") {
+  const rendersRoot = path.resolve(process.env.RENDERS_DIR || path.join(process.cwd(), "public", "renders"));
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url || "/", `http://localhost:${port}`);
+
+    if (req.method === "GET" && reqUrl.pathname === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, ffmpegPath }));
       return;
     }
-    if (req.method === "POST" && req.url === "/render") {
+
+    if (req.method === "GET" && reqUrl.pathname === "/status") {
+      const bookProjectId = reqUrl.searchParams.get("bookProjectId");
+      const episodeNumber = Number(reqUrl.searchParams.get("episodeNumber") || "1");
+      if (!bookProjectId) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "bookProjectId is required" }));
+        return;
+      }
+      const epDir = path.join(rendersRoot, bookProjectId, `ep-${episodeNumber}`);
+      const statusPath = path.join(epDir, "status.json");
+      const mp4Path = path.join(epDir, "episode.mp4");
+      try {
+        const raw = await readFile(statusPath, "utf-8");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(raw);
+      } catch {
+        try {
+          const info = await stat(mp4Path);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "COMPLETED",
+              mp4Url: `/renders/${bookProjectId}/ep-${episodeNumber}/episode.mp4`,
+              mp3Url: `/renders/${bookProjectId}/ep-${episodeNumber}/summary.mp3`,
+              fileSizeBytes: info.size,
+            })
+          );
+        } catch {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "NOT_STARTED" }));
+        }
+      }
+      return;
+    }
+
+    if (req.method === "GET" && reqUrl.pathname.startsWith("/renders/")) {
+      const rel = reqUrl.pathname.replace(/^\/renders\//, "");
+      const filePath = path.resolve(rendersRoot, rel);
+      if (!filePath.startsWith(rendersRoot)) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      try {
+        const info = await stat(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        const contentType =
+          ext === ".mp4" ? "video/mp4" : ext === ".mp3" ? "audio/mpeg" : "application/octet-stream";
+        res.writeHead(200, {
+          "Content-Type": contentType,
+          "Content-Length": info.size,
+          "Access-Control-Allow-Origin": "*",
+        });
+        createReadStream(filePath).pipe(res);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+      return;
+    }
+
+    if (req.method === "POST" && reqUrl.pathname === "/render") {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
       req.on("end", () => {
         try {
           const job = JSON.parse(body);
+          // On Render, always write into rendersRoot so /status and /renders/* find it
+          job.outDir = rendersRoot;
           res.writeHead(202, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ queued: true }));
-          // Run asynchronously outside the HTTP response lifecycle
           void renderEpisodeMp4(job).catch((err) => console.error("Worker render error:", err));
         } catch {
           res.writeHead(400, { "Content-Type": "application/json" });
@@ -342,6 +410,7 @@ if (args.includes("--serve")) {
       });
       return;
     }
+
     res.writeHead(404);
     res.end();
   });

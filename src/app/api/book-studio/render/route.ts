@@ -37,13 +37,90 @@ function getRenderDir(bookProjectId: string, episodeNumber: number) {
   );
 }
 
+function normalizeWorkerUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
+  const checkHealth = searchParams.get("checkHealth");
+  const workerUrl = normalizeWorkerUrl(process.env.VIDEO_WORKER_URL);
+
+  if (checkHealth === "1") {
+    if (!workerUrl) {
+      console.error("[book-studio/render] /health check skipped: VIDEO_WORKER_URL is not set");
+      return NextResponse.json(
+        { ok: false, error: "VIDEO_WORKER_URL is not set", workerUrl: null },
+        { status: 503 }
+      );
+    }
+    const healthUrl = `${workerUrl}/health`;
+    console.log(`[book-studio/render] Checking worker health: ${healthUrl}`);
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(8000) });
+      const text = await res.text();
+      console.log(`[book-studio/render] Worker /health status=${res.status} body=${text}`);
+      return NextResponse.json({
+        ok: res.ok,
+        status: res.status,
+        workerUrl: healthUrl,
+        body: text,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unknown fetch error";
+      console.error(`[book-studio/render] Worker /health failed (${healthUrl}): ${msg}`);
+      return NextResponse.json(
+        { ok: false, workerUrl: healthUrl, error: msg },
+        { status: 502 }
+      );
+    }
+  }
+
   const bookProjectId = searchParams.get("bookProjectId");
   const episodeNumber = Number(searchParams.get("episodeNumber") || "1");
 
   if (!bookProjectId) {
     return NextResponse.json({ error: "bookProjectId is required" }, { status: 400 });
+  }
+
+  // On Vercel / when VIDEO_WORKER_URL is configured, fetch status & MP4 links from the Render worker
+  if (workerUrl) {
+    const statusUrl = `${workerUrl}/status?bookProjectId=${encodeURIComponent(bookProjectId)}&episodeNumber=${episodeNumber}`;
+    try {
+      const res = await fetch(statusUrl, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        return NextResponse.json(
+          { status: "FAILED", error: `Worker status check returned HTTP ${res.status}` },
+          { status: 502 }
+        );
+      }
+      const data = (await res.json()) as {
+        status?: string;
+        mp4Url?: string;
+        mp3Url?: string;
+        [key: string]: unknown;
+      };
+      if (data.mp4Url && data.mp4Url.startsWith("/")) {
+        data.mp4Url = `${workerUrl}${data.mp4Url}`;
+      }
+      if (data.mp3Url && data.mp3Url.startsWith("/")) {
+        data.mp3Url = `${workerUrl}${data.mp3Url}`;
+      }
+      return NextResponse.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to reach worker status";
+      console.error(`[book-studio/render] GET ${statusUrl} failed: ${msg}`);
+      return NextResponse.json({ status: "FAILED", error: msg }, { status: 502 });
+    }
   }
 
   const epDir = getRenderDir(bookProjectId, episodeNumber);
@@ -84,23 +161,50 @@ export async function POST(request: Request) {
     };
 
     // 1. Dedicated external worker server (for Vercel production)
-    const workerUrl = process.env.VIDEO_WORKER_URL;
+    const workerUrl = normalizeWorkerUrl(process.env.VIDEO_WORKER_URL);
+    console.log(
+      `[book-studio/render] POST received. VERCEL=${process.env.VERCEL ?? "0"} VIDEO_WORKER_URL=${workerUrl ?? "(unset)"}`
+    );
+
     if (workerUrl) {
-      const res = await fetch(`${workerUrl.replace(/\/$/, "")}/render`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(jobPayload),
-      });
-      if (!res.ok) {
+      const targetUrl = `${workerUrl}/render`;
+      console.log(`[book-studio/render] Calling external worker: ${targetUrl}`);
+      try {
+        const res = await fetch(targetUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(jobPayload),
+          signal: AbortSignal.timeout(15000),
+        });
+        const respText = await res.text().catch(() => "");
+        console.log(
+          `[book-studio/render] External worker response status=${res.status} body=${respText.slice(0, 200)}`
+        );
+        if (!res.ok) {
+          return NextResponse.json(
+            {
+              error: `External video worker (${targetUrl}) returned HTTP ${res.status}${respText ? `: ${respText.slice(0, 140)}` : ""}`,
+              workerUrl: targetUrl,
+              workerStatus: res.status,
+            },
+            { status: 502 }
+          );
+        }
         return NextResponse.json(
-          { error: `External video worker returned HTTP ${res.status}` },
+          { queued: true, mode: "external-worker", status: "QUEUED", workerUrl: targetUrl },
+          { status: 202 }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Unknown network error";
+        console.error(`[book-studio/render] Error calling ${targetUrl}: ${msg}`);
+        return NextResponse.json(
+          {
+            error: `Failed to reach external video worker at ${targetUrl}: ${msg}`,
+            workerUrl: targetUrl,
+          },
           { status: 502 }
         );
       }
-      return NextResponse.json(
-        { queued: true, mode: "external-worker", status: "QUEUED" },
-        { status: 202 }
-      );
     }
 
     // 2. Vercel serverless cannot run FFmpeg or keep background workers alive

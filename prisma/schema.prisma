@@ -1,0 +1,468 @@
+// ProofGrid — PostgreSQL + pgvector Prisma Schema
+// Run `npx prisma generate` and `npx prisma db push` after configuring DATABASE_URL.
+// Requires PostgreSQL with pgvector extension: CREATE EXTENSION IF NOT EXISTS vector;
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgvector(map: "vector")]
+}
+
+enum JobTrack {
+  SDE
+  AI_DATA
+  SECURITY
+  IT_CLOUD
+  GROWTH
+}
+
+enum RoadmapTrackType {
+  SDE
+  AI_DATA
+  SECURITY
+  IT_CLOUD
+  PRODUCT
+}
+
+enum ApplicationStage {
+  SAVED
+  APPLIED
+  REFERRAL_REQUESTED
+  INTERVIEWING
+  OFFER
+  REJECTED
+}
+
+enum DifficultyTier {
+  SIMPLE
+  MEDIUM
+  HIGH
+}
+
+enum BookSourceType {
+  PDF_UPLOAD
+  TITLE_RESEARCH
+}
+
+enum BookJobStatus {
+  QUEUED
+  EXTRACTING
+  SUMMARIZING
+  RENDERING
+  COMPLETED
+  FAILED
+}
+
+enum LanguageMode {
+  ENGLISH
+  HINGLISH
+}
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  username       String   @unique
+  name           String
+  college        String
+  academicYear   Int      @default(2)
+  gradYear       Int      @default(2028)
+  targetTrack    RoadmapTrackType @default(SDE)
+  githubUsername String?
+  githubAccessToken String?
+  reputationScore Int     @default(120)
+  bio            String?
+  avatarUrl      String?
+  isPublicPortfolio Boolean @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  applications       Application[]
+  bookmarks          JobBookmark[]
+  milestoneProgress  UserMilestoneProgress[]
+  pullRequests       PullRequestLog[]
+  hackathonPins      HackathonPin[]
+  lobbyMemberships   TeamLobbyMember[]
+  reviewsGiven       PeerReview[] @relation("Reviewer")
+  reviewsReceived    PeerReview[] @relation("ReviewTarget")
+  mentorBookings     MentorBooking[]
+  endorsements       MentorEndorsement[]
+  chatSessions       ChatSession[]
+  mockInterviews     MockInterview[]
+  bookProjects       BookProject[]
+  syncEvents         SyncEvent[]
+}
+
+model JobListing {
+  id                String   @id @default(cuid())
+  company           String
+  role              String
+  track             JobTrack
+  location          String
+  remote            Boolean  @default(true)
+  stipendMonthlyInr Int?
+  eligibleYears     Int[]
+  requiredSkills    String[]
+  preferredSkills   String[]
+  responsibilities  String[]
+  tools             String[]
+  applyUrl          String
+  verifiedSource    String
+  deadline          DateTime
+  isActive          Boolean  @default(true)
+  description       String
+  embedding         Unsupported("vector(1536)")?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  applications   Application[]
+  bookmarks      JobBookmark[]
+  mockInterviews MockInterview[]
+
+  @@index([track, isActive, deadline])
+}
+
+model JobBookmark {
+  id        String     @id @default(cuid())
+  userId    String
+  jobId     String
+  createdAt DateTime   @default(now())
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job       JobListing @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+}
+
+model Application {
+  id           String           @id @default(cuid())
+  userId       String
+  jobId        String
+  stage        ApplicationStage @default(SAVED)
+  notes        String?
+  referralName String?
+  coldDmSentAt DateTime?
+  updatedAt    DateTime         @updatedAt
+  createdAt    DateTime         @default(now())
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  JobListing @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+}
+
+model RoadmapTrack {
+  id          String             @id @default(cuid())
+  slug        RoadmapTrackType   @unique
+  title       String
+  description String
+  milestones  RoadmapMilestone[]
+}
+
+model RoadmapMilestone {
+  id               String   @id @default(cuid())
+  trackId          String
+  year             Int
+  title            String
+  description      String
+  skills           String[]
+  powBenchmark     String
+  estimatedHours   Int
+  sortOrder        Int
+  sourceBookId     String?
+
+  track    RoadmapTrack            @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  progress UserMilestoneProgress[]
+
+  @@index([trackId, year])
+}
+
+model UserMilestoneProgress {
+  id           String           @id @default(cuid())
+  userId       String
+  milestoneId  String
+  completed    Boolean          @default(false)
+  proofUrl     String?
+  completedAt  DateTime?
+  updatedAt    DateTime         @updatedAt
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  milestone RoadmapMilestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, milestoneId])
+}
+
+model OpenSourceRepo {
+  id              String   @id @default(cuid())
+  fullName        String   @unique
+  description     String
+  language        String
+  track           JobTrack
+  stars           Int      @default(0)
+  goodFirstIssues Int      @default(0)
+  gsocOrg         Boolean  @default(false)
+  difficulty      String   @default("Beginner")
+  repoUrl         String
+  topics          String[]
+  updatedAt       DateTime @updatedAt
+}
+
+model PullRequestLog {
+  id           String   @id @default(cuid())
+  userId       String
+  repoFullName String
+  prNumber     Int
+  title        String
+  prUrl        String
+  mergedAt     DateTime
+  additions    Int      @default(0)
+  deletions    Int      @default(0)
+  verifiedHash String   @unique
+  source       String   @default("github_webhook")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([repoFullName, prNumber])
+}
+
+model Hackathon {
+  id          String   @id @default(cuid())
+  name        String
+  organizer   String
+  mode        String   @default("Online")
+  prizePool   String
+  deadline    DateTime
+  eventDate   DateTime
+  themes      String[]
+  registerUrl String
+  isGSoCLike  Boolean  @default(false)
+
+  pins    HackathonPin[]
+  lobbies TeamLobby[]
+}
+
+model HackathonPin {
+  id          String    @id @default(cuid())
+  userId      String
+  hackathonId String
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hackathon   Hackathon @relation(fields: [hackathonId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, hackathonId])
+}
+
+model TeamLobby {
+  id           String   @id @default(cuid())
+  hackathonId  String
+  teamName     String
+  projectPitch String
+  neededRoles  String[]
+  maxSize      Int      @default(4)
+  creatorName  String
+  createdAt    DateTime @default(now())
+
+  hackathon Hackathon         @relation(fields: [hackathonId], references: [id], onDelete: Cascade)
+  members   TeamLobbyMember[]
+}
+
+model TeamLobbyMember {
+  id       String    @id @default(cuid())
+  lobbyId  String
+  userId   String
+  role     String
+  joinedAt DateTime  @default(now())
+
+  lobby TeamLobby @relation(fields: [lobbyId], references: [id], onDelete: Cascade)
+  user  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([lobbyId, userId])
+}
+
+model PeerReview {
+  id           String   @id @default(cuid())
+  reviewerId   String
+  targetUserId String
+  artifactType String   // "RESUME" | "PROJECT" | "GITHUB_REPO"
+  artifactUrl  String
+  artifactName String
+  rubricScores Json     // { clarity, depth, impact, codeQuality }
+  overallScore Float
+  summary      String
+  badgeAwarded String?
+  createdAt    DateTime @default(now())
+
+  reviewer   User @relation("Reviewer", fields: [reviewerId], references: [id], onDelete: Cascade)
+  targetUser User @relation("ReviewTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+}
+
+model Mentor {
+  id             String   @id @default(cuid())
+  name           String
+  company        String
+  role           String
+  almaMater      String
+  track          JobTrack
+  sessionMinutes Int      @default(25)
+  priceInr       Int      @default(0)
+  rating         Float    @default(4.9)
+  sessionsDone   Int      @default(0)
+  slots          String[]
+  bio            String
+
+  bookings     MentorBooking[]
+  endorsements MentorEndorsement[]
+}
+
+model MentorBooking {
+  id        String   @id @default(cuid())
+  userId    String
+  mentorId  String
+  slotLabel String
+  topic     String
+  status    String   @default("CONFIRMED")
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mentor Mentor @relation(fields: [mentorId], references: [id], onDelete: Cascade)
+}
+
+model MentorEndorsement {
+  id        String   @id @default(cuid())
+  mentorId  String
+  userId    String
+  quote     String
+  skillTag  String
+  createdAt DateTime @default(now())
+
+  mentor Mentor @relation(fields: [mentorId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ChatSession {
+  id        String        @id @default(cuid())
+  userId    String
+  language  String        @default("auto")
+  createdAt DateTime      @default(now())
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  ChatMessage[]
+}
+
+model ChatMessage {
+  id        String      @id @default(cuid())
+  sessionId String
+  role      String      // "user" | "assistant"
+  content   String
+  citations Json?
+  createdAt DateTime    @default(now())
+  session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model MockInterview {
+  id               String         @id @default(cuid())
+  userId           String
+  jobId            String?
+  difficulty       DifficultyTier @default(MEDIUM)
+  parsedJdSchema   Json           // Strict JD grounding schema
+  durationSeconds  Int            @default(0)
+  status           String         @default("IN_PROGRESS")
+  createdAt        DateTime       @default(now())
+  completedAt      DateTime?
+
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job       JobListing?         @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  turns     InterviewTurn[]
+  scorecard InterviewScorecard?
+}
+
+model InterviewTurn {
+  id            String        @id @default(cuid())
+  interviewId   String
+  speaker       String        // "AI" | "CANDIDATE"
+  text          String
+  requirementId String?       // Strict link to parsedJdSchema.requirements[].id
+  hintUsed      Boolean       @default(false)
+  timestampMs   Int
+  interview     MockInterview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+}
+
+model InterviewScorecard {
+  id               String        @id @default(cuid())
+  interviewId      String        @unique
+  overallScore     Int
+  rubric           Json          // Array of { requirementId, skill, score, evidence, feedback }
+  roadmapGapIds    String[]      // Links directly to RoadmapMilestone.id
+  summary          String
+  createdAt        DateTime      @default(now())
+  interview        MockInterview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+}
+
+model BookProject {
+  id               String         @id @default(cuid())
+  userId           String
+  title            String
+  author           String?
+  sourceType       BookSourceType
+  totalPages       Int            @default(120)
+  languageMode     LanguageMode   @default(HINGLISH)
+  targetMinutes    Int            @default(15)
+  episodeCount     Int            @default(1)
+  status           BookJobStatus  @default(QUEUED)
+  groundingNotice  String
+  syncedModules    String[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chunks   BookChunk[]
+  episodes BookEpisode[]
+}
+
+model BookChunk {
+  id            String      @id @default(cuid())
+  bookProjectId String
+  pageNumber    Int?        // Null strictly for TITLE_RESEARCH
+  chunkIndex    Int
+  heading       String?
+  content       String
+  citationTag   String      // "[PDF p.12]" or "[Overview — no page citation]"
+  embedding     Unsupported("vector(1536)")?
+
+  bookProject BookProject @relation(fields: [bookProjectId], references: [id], onDelete: Cascade)
+
+  @@index([bookProjectId, pageNumber])
+}
+
+model BookEpisode {
+  id             String      @id @default(cuid())
+  bookProjectId  String
+  episodeNumber  Int
+  title          String
+  durationMin    Int
+  pageRange      String?
+  summary        String
+  slides         Json        // Slide specs for Remotion/interactive player
+  vttEnglish     String
+  vttHinglish    String?
+  hlsManifestUrl String?
+  mp4DownloadUrl String?
+  mp3DownloadUrl String?
+
+  bookProject BookProject @relation(fields: [bookProjectId], references: [id], onDelete: Cascade)
+
+  @@unique([bookProjectId, episodeNumber])
+}
+
+model SyncEvent {
+  id             String   @id @default(cuid())
+  clientEventId  String   @unique
+  userId         String
+  mutationType   String
+  payload        Json
+  clientTime     DateTime
+  processedAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}

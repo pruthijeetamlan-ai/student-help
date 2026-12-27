@@ -1,0 +1,25 @@
+{
+  "name": "ProofGrid — Off-Campus Proof-of-Work Platform",
+  "short_name": "ProofGrid",
+  "description": "Mobile-first, offline-capable platform for non-IIT engineering students to win off-campus internships, hackathons, and GSoC through verifiable proof-of-work.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait-primary",
+  "categories": ["education", "productivity", "career"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Jobs Board", "url": "/jobs" },
+    { "name": "Career Roadmaps", "url": "/roadmaps" },
+    { "name": "AI Mock Interview", "url": "/mock-interview" },
+    { "name": "Book Studio", "url": "/book-studio" }
+  ]
+}
